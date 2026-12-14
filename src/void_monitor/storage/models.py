@@ -80,6 +80,21 @@ class CategorySummary:
     share_of_used_percent: float = 0.0
 
 
+MAX_STORED_SCAN_ISSUES: int = 500
+
+
+@dataclass(slots=True)
+class ScanIssue:
+    """Structured filesystem scan warning or error entry."""
+
+    path: str
+    kind: str  # "permission" | "vanished" | "error"
+    exc_type: str
+    errno_code: int
+    errno_name: str
+    message: str
+
+
 @dataclass(slots=True)
 class ScanProgress:
     """Live scan telemetry reported from background worker."""
@@ -93,6 +108,8 @@ class ScanProgress:
     skipped_symlinks: int
     skipped_mounts: int
     elapsed_seconds: float
+    vanished_count: int = 0
+    other_errors: int = 0
 
 
 @dataclass(slots=True)
@@ -116,6 +133,12 @@ class ScanResult:
     categories: dict[str, CategorySummary] = field(default_factory=dict)
     category_top_files: dict[str, list[ScannedFileEntry]] = field(default_factory=dict)
     installed_packages_bytes: int = 0
+    vanished_count: int = 0
+    other_errors: int = 0
+    is_size_incomplete: bool = False
+    issues: list[ScanIssue] = field(default_factory=list)
+    issues_truncated: int = 0
+    issue_groups: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

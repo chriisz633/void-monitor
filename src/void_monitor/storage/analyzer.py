@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import heapq
 import os
 import stat
@@ -15,8 +16,10 @@ import psutil
 
 from void_monitor.storage.models import (
     CATEGORY_LABELS,
+    MAX_STORED_SCAN_ISSUES,
     STORAGE_CATEGORIES,
     CategorySummary,
+    ScanIssue,
     ScanProgress,
     ScanResult,
     ScannedDirEntry,
@@ -25,8 +28,38 @@ from void_monitor.storage.models import (
 
 VIRTUAL_SYSTEM_DIRS: tuple[str, ...] = ("/proc", "/sys", "/dev", "/run")
 
+PSEUDO_FS_TYPES: frozenset[str] = frozenset(
+    {
+        "proc",
+        "sysfs",
+        "devtmpfs",
+        "devpts",
+        "cgroup",
+        "cgroup2",
+        "pstore",
+        "efivarfs",
+        "bpf",
+        "autofs",
+        "hugetlbfs",
+        "mqueue",
+        "debugfs",
+        "tracefs",
+        "fusectl",
+        "configfs",
+        "binfmt_misc",
+        "securityfs",
+        "nsfs",
+        "rpc_pipefs",
+        "fuse.gvfsd-fuse",
+        "fuse.portal",
+        "fuse.lxcfs",
+        "ramfs",
+    }
+)
+
 PROTECTED_SYSTEM_DIRS: tuple[str, ...] = (
     "/boot",
+    "/efi",
     "/etc",
     "/usr",
     "/bin",
@@ -41,6 +74,9 @@ PROTECTED_SYSTEM_DIRS: tuple[str, ...] = (
     "/run",
     "/snap",
     "/opt",
+    "/srv",
+    "/cdrom",
+    "/timeshift",
 )
 
 _DOC_EXTS = frozenset(
@@ -200,13 +236,77 @@ _APP_EXTS = frozenset({".appimage", ".flatpak", ".snap", ".so", ".dll", ".exe", 
 _CACHE_EXTS = frozenset({".tmp", ".temp", ".cache", ".bak", ".swp", ".swo", ".log", ".part", ".crdownload"})
 
 
-def is_virtual_fs_path(path: str) -> bool:
-    """Return True if path is Linux pseudo/virtual filesystem (/proc, /sys, /dev, /run)."""
+def _unescape_mount_path(raw: str) -> str:
+    return (
+        raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
+def load_pseudo_mountpoints(mounts_file: str = "/proc/mounts") -> set[str]:
+    """Return normalized mountpoints backed by Linux virtual/pseudo filesystems."""
+    pseudo: set[str] = set(VIRTUAL_SYSTEM_DIRS)
+    try:
+        with open(mounts_file, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mp = os.path.normpath(_unescape_mount_path(parts[1]))
+                fstype = parts[2].strip().lower()
+                if mp in {"/", "/tmp", "/var/tmp"} or mp.startswith(("/tmp/", "/var/tmp/")):
+                    continue
+                if fstype in PSEUDO_FS_TYPES:
+                    pseudo.add(mp)
+    except OSError:
+        pass
+    return pseudo
+
+
+def is_virtual_fs_path(path: str, pseudo_mounts: Optional[set[str]] = None) -> bool:
+    """Return True if path is a Linux pseudo/virtual filesystem (/proc, /sys, /dev, /run, etc.)."""
     norm = os.path.normpath(path)
     for prefix in VIRTUAL_SYSTEM_DIRS:
         if norm == prefix or norm.startswith(prefix + "/"):
             return True
+    if pseudo_mounts:
+        if norm in pseudo_mounts:
+            return True
+        for mp in pseudo_mounts:
+            if mp != "/" and norm.startswith(mp + "/"):
+                return True
     return False
+
+
+def classify_scan_os_error(exc: OSError) -> tuple[str, str, int, str, str]:
+    """Classify an OSError into (kind, exc_type, errno_code, errno_name, message)."""
+    code = int(exc.errno) if exc.errno is not None else 0
+    err_name = errno.errorcode.get(code, "OSERR") if code else type(exc).__name__
+    msg = (exc.strerror or str(exc) or type(exc).__name__).strip()
+    if isinstance(exc, PermissionError) or code in (errno.EACCES, errno.EPERM):
+        kind = "permission"
+    elif isinstance(exc, FileNotFoundError) or code == errno.ENOENT:
+        kind = "vanished"
+    else:
+        kind = "error"
+    return (kind, type(exc).__name__, code, err_name, msg)
+
+
+def issue_group_prefix(path: str) -> str:
+    """Group scan issue paths into a concise 1–2 level directory prefix."""
+    norm = os.path.normpath(path)
+    if norm.startswith("/tmp/systemd-private-"):
+        return "/tmp/systemd-private-*"
+    if norm.startswith("/var/tmp/systemd-private-"):
+        return "/var/tmp/systemd-private-*"
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return "/"
+    if len(parts) == 1:
+        return "/" + parts[0]
+    return f"/{parts[0]}/{parts[1]}"
 
 
 def is_protected_system_path(path: str) -> bool:
@@ -400,16 +500,18 @@ class StorageAnalyzer:
         cross_mounts: bool = False,
         top_limit: int = 150,
         progress_interval: float = 0.12,
+        max_stored_issues: int = MAX_STORED_SCAN_ISSUES,
     ) -> ScanResult:
         t0 = time.monotonic()
         norm_root = os.path.normpath(os.path.abspath(str(root_path)))
+        pseudo_mounts = load_pseudo_mountpoints()
 
         categories: dict[str, CategorySummary] = {
             cid: CategorySummary(category_id=cid, label=CATEGORY_LABELS[cid])
             for cid, _ in STORAGE_CATEGORIES
         }
 
-        if is_virtual_fs_path(norm_root):
+        if is_virtual_fs_path(norm_root, pseudo_mounts):
             return ScanResult(
                 root_path=norm_root,
                 completed=False,
@@ -426,9 +528,43 @@ class StorageAnalyzer:
                 categories=categories,
             )
 
+        permission_errors = 0
+        vanished_count = 0
+        other_errors = 0
+        issues: list[ScanIssue] = []
+        issues_truncated = 0
+        issue_groups: dict[str, int] = {}
+
+        def _record_issue(target_p: str, exc: OSError) -> None:
+            nonlocal permission_errors, vanished_count, other_errors, issues_truncated
+            kind, exc_type, code, err_name, msg = classify_scan_os_error(exc)
+            if kind == "permission":
+                permission_errors += 1
+            elif kind == "vanished":
+                vanished_count += 1
+            else:
+                other_errors += 1
+
+            gkey = f"{kind}:{issue_group_prefix(target_p)}"
+            issue_groups[gkey] = issue_groups.get(gkey, 0) + 1
+            if len(issues) < max(0, max_stored_issues):
+                issues.append(
+                    ScanIssue(
+                        path=target_p,
+                        kind=kind,
+                        exc_type=exc_type,
+                        errno_code=code,
+                        errno_name=err_name,
+                        message=msg,
+                    )
+                )
+            else:
+                issues_truncated += 1
+
         try:
             root_st = os.lstat(norm_root)
-        except OSError:
+        except OSError as exc:
+            _record_issue(norm_root, exc)
             return ScanResult(
                 root_path=norm_root,
                 completed=False,
@@ -438,11 +574,17 @@ class StorageAnalyzer:
                 partition_used_bytes=0,
                 scanned_files=0,
                 scanned_dirs=0,
-                permission_errors=1,
+                permission_errors=permission_errors,
                 skipped_symlinks=0,
                 skipped_mounts=0,
                 elapsed_seconds=0.0,
                 categories=categories,
+                vanished_count=vanished_count,
+                other_errors=other_errors,
+                is_size_incomplete=bool(permission_errors > 0 or other_errors > 0),
+                issues=issues,
+                issues_truncated=issues_truncated,
+                issue_groups=issue_groups,
             )
 
         if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
@@ -477,7 +619,6 @@ class StorageAnalyzer:
 
         scanned_files = 0
         scanned_dirs = 0
-        permission_errors = 0
         skipped_symlinks = 0
         skipped_mounts = 0
         cancelled = False
@@ -502,6 +643,8 @@ class StorageAnalyzer:
                     skipped_symlinks=skipped_symlinks,
                     skipped_mounts=skipped_mounts,
                     elapsed_seconds=now - t0,
+                    vanished_count=vanished_count,
+                    other_errors=other_errors,
                 )
             )
 
@@ -538,7 +681,7 @@ class StorageAnalyzer:
             frame, expanded = stack.pop()
             if not expanded:
                 # Open and scan immediate directory entries
-                if is_virtual_fs_path(frame.path):
+                if is_virtual_fs_path(frame.path, pseudo_mounts):
                     skipped_mounts += 1
                     continue
 
@@ -547,7 +690,7 @@ class StorageAnalyzer:
                 try:
                     with os.scandir(frame.path) as it:
                         for idx, entry in enumerate(it):
-                            if (idx & 255) == 255 and cancel_event is not None and cancel_event.is_set():
+                            if (idx & 63) == 63 and cancel_event is not None and cancel_event.is_set():
                                 cancelled = True
                                 break
                             try:
@@ -555,14 +698,14 @@ class StorageAnalyzer:
                                     skipped_symlinks += 1
                                     continue
                                 st = entry.stat(follow_symlinks=False)
-                            except OSError:
-                                permission_errors += 1
+                            except OSError as exc:
+                                _record_issue(entry.path, exc)
                                 continue
 
                             mode = st.st_mode
                             if stat.S_ISDIR(mode):
                                 child_path = entry.path
-                                if is_virtual_fs_path(child_path):
+                                if is_virtual_fs_path(child_path, pseudo_mounts):
                                     skipped_mounts += 1
                                     continue
                                 if not cross_mounts and st.st_dev != root_dev:
@@ -612,8 +755,8 @@ class StorageAnalyzer:
                                 )
                                 _push_heap(top_files_heap, top_limit, allocated, logical, entry.path, f_entry)
                                 _push_heap(cat_heaps[cat_id], 100, allocated, logical, entry.path, f_entry)
-                except OSError:
-                    permission_errors += 1
+                except OSError as exc:
+                    _record_issue(frame.path, exc)
 
                 if cancelled:
                     # Push partial counts into parent frames before exiting
@@ -685,6 +828,7 @@ class StorageAnalyzer:
         }
 
         _maybe_report(norm_root, total_logic, total_alloc, force=True)
+        size_incomplete = bool(cancelled or permission_errors > 0 or other_errors > 0)
 
         return ScanResult(
             root_path=norm_root,
@@ -704,4 +848,10 @@ class StorageAnalyzer:
             categories=categories,
             category_top_files=category_top_files,
             installed_packages_bytes=categories["applications"].allocated_bytes,
+            vanished_count=vanished_count,
+            other_errors=other_errors,
+            is_size_incomplete=size_incomplete,
+            issues=issues,
+            issues_truncated=issues_truncated,
+            issue_groups=issue_groups,
         )
