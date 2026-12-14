@@ -1,0 +1,798 @@
+/* VOID System Monitor — Minimalist Noir Theme */
+
+$bg-base: #0b0c0e;
+$bg-panel: #111316;
+$bg-elevated: #17191d;
+$border-subtle: #3a3d42;
+$border-focus: #e0b83a;
+$text-primary: #e6e8ec;
+$text-secondary: #8c919a;
+$text-dim: #52565e;
+$accent: #e0b83a;
+$accent-dark: #0b0c0e;
+$ok: #5cb870;
+$danger: #d9534f;
+
+Screen {
+    background: $bg-base;
+    color: $text-primary;
+    layout: vertical;
+    overflow: hidden;
+}
+
+/* Top header strip */
+HeaderBar {
+    dock: top;
+    height: 1;
+    background: $bg-base;
+    color: $text-primary;
+    padding: 0 1;
+}
+
+/* Upper single-row 5-card telemetry strip */
+#metrics-container {
+    height: 5;
+    width: 100%;
+    layout: horizontal;
+    padding: 0 1;
+    background: $bg-base;
+}
+
+#metrics-container.compact {
+    height: 4;
+}
+
+#metrics-container.ultra-compact {
+    height: 3;
+}
+
+.metric-card {
+    background: $bg-panel;
+    border: solid $border-subtle;
+    padding: 0 1;
+    height: 100%;
+}
+
+#cpu-card {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#gpu-card {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#ram-card {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#disk-card {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#net-card {
+    width: 1fr;
+}
+
+/* Middle main area: Compact Process Table + Right Sidebar (Overview & Actions) */
+#main-row {
+    height: 1fr;
+    width: 100%;
+    layout: horizontal;
+    padding: 0 1;
+    min-height: 7;
+}
+
+#process-panel {
+    width: 1fr;
+    height: 100%;
+    background: $bg-panel;
+    border: solid $border-subtle;
+    padding: 0 1;
+    layout: vertical;
+}
+
+#process-panel:focus-within {
+    border: solid #6a623c;
+}
+
+#process-header {
+    height: 1;
+    width: 100%;
+    color: $text-primary;
+}
+
+#search-bar {
+    height: 1;
+    width: 100%;
+    display: none;
+    background: $bg-elevated;
+    margin-bottom: 0;
+}
+
+#search-bar.visible {
+    display: block;
+    height: 3;
+}
+
+#search-input {
+    background: $bg-base;
+    color: $text-primary;
+    border: solid $accent;
+    height: 3;
+    padding: 0 1;
+}
+
+#search-input:focus {
+    border: solid $accent;
+}
+
+DataTable {
+    background: $bg-panel;
+    color: $text-primary;
+    height: 1fr;
+    width: 100%;
+    scrollbar-background: $bg-base;
+    scrollbar-color: #3a3d42;
+    scrollbar-color-hover: $accent;
+    scrollbar-size: 1 1;
+}
+
+DataTable > .datatable--header {
+    background: $bg-panel;
+    color: $text-secondary;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+DataTable > .datatable--hover {
+    background: #1e2025;
+}
+
+DataTable:focus > .datatable--cursor {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+/* Right Sidebar: Stacked System Overview + Process Actions */
+#right-sidebar {
+    width: 36;
+    height: 100%;
+    margin-left: 1;
+    layout: vertical;
+}
+
+#right-sidebar.wide {
+    width: 40;
+}
+
+#right-sidebar.hidden-compact {
+    display: none;
+}
+
+#system-overview-panel {
+    height: 1fr;
+    width: 100%;
+    background: $bg-panel;
+    border: solid $border-subtle;
+    padding: 0 1;
+    overflow: hidden;
+}
+
+#action-panel {
+    height: 12;
+    width: 100%;
+    background: $bg-panel;
+    border: solid $border-subtle;
+    padding: 0 1;
+    layout: vertical;
+}
+
+#action-panel.compact-actions {
+    height: 10;
+}
+
+#action-panel:focus-within {
+    border: solid $accent;
+}
+
+#action-header {
+    height: 2;
+    width: 100%;
+}
+
+#action-list {
+    background: $bg-panel;
+    height: 1fr;
+    width: 100%;
+    border: none;
+    padding: 0;
+    scrollbar-size: 1 1;
+    scrollbar-background: $bg-base;
+    scrollbar-color: #3a3d42;
+}
+
+#action-list > .option-list--option {
+    background: $bg-panel;
+    color: $text-primary;
+    padding: 0;
+}
+
+#action-list > .option-list--option-highlighted {
+    background: #23262c;
+    color: $text-primary;
+}
+
+#action-list:focus > .option-list--option-highlighted {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+#action-list > .option-list--option-hover {
+    background: #1e2025;
+}
+
+/* Bottom split area: Process Details (left) + System Services (right) */
+#bottom-row {
+    height: 6;
+    width: 100%;
+    layout: horizontal;
+    padding: 0 1;
+}
+
+#bottom-row.compact {
+    height: 5;
+}
+
+#bottom-row.ultra-compact {
+    display: none;
+}
+
+#detail-panel {
+    width: 58fr;
+    height: 100%;
+    margin-right: 1;
+    background: $bg-panel;
+    border: solid $border-subtle;
+    padding: 0 1;
+}
+
+#services-panel {
+    width: 42fr;
+    height: 100%;
+    background: $bg-panel;
+    border: solid $border-subtle;
+    padding: 0 1;
+    layout: vertical;
+}
+
+#services-panel:focus-within {
+    border: solid $accent;
+}
+
+#services-header {
+    height: 1;
+    width: 100%;
+}
+
+#services-list {
+    background: $bg-panel;
+    height: 1fr;
+    width: 100%;
+    border: none;
+    padding: 0;
+    scrollbar-size: 1 1;
+    scrollbar-background: $bg-base;
+    scrollbar-color: #3a3d42;
+}
+
+#services-list > .option-list--option {
+    background: $bg-panel;
+    color: $text-primary;
+    padding: 0;
+}
+
+#services-list > .option-list--option-highlighted {
+    background: #23262c;
+    color: $text-primary;
+}
+
+#services-list:focus > .option-list--option-highlighted {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+#services-list > .option-list--option-hover {
+    background: #1e2025;
+}
+
+#svc-modal-list {
+    background: $bg-base;
+    color: $text-primary;
+}
+
+#svc-modal-list > .option-list--option-highlighted {
+    background: #23262c;
+    color: $text-primary;
+}
+
+#svc-modal-list:focus > .option-list--option-highlighted {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+/* Status notification line */
+#status-toast {
+    dock: bottom;
+    height: 1;
+    width: 100%;
+    background: #181a1f;
+    color: $accent;
+    padding: 0 1;
+    display: none;
+}
+
+#status-toast.visible {
+    display: block;
+}
+
+#status-toast.error {
+    color: $danger;
+}
+
+#status-toast.ok {
+    color: $ok;
+}
+
+/* Very bottom Keybindings Footer */
+FooterBar {
+    dock: bottom;
+    height: 1;
+    width: 100%;
+    background: $bg-base;
+    color: $text-secondary;
+    padding: 0 1;
+}
+
+/* Top clickable Noir navigation menu bar */
+#nav-menu-bar {
+    height: 1;
+    width: 100%;
+    background: #14161a;
+    color: $text-primary;
+    padding: 0 1;
+}
+
+/* Storage Manager Screen */
+#storage-screen {
+    background: $bg-base;
+    color: $text-primary;
+    layout: vertical;
+}
+
+#storage-tab-bar {
+    height: 1;
+    width: 100%;
+    background: #14161a;
+    border-bottom: solid $border-subtle;
+    padding: 0 1;
+    layout: horizontal;
+}
+
+.storage-tab-btn {
+    height: 1;
+    min-height: 1;
+    min-width: 11;
+    border: none;
+    padding: 0 2;
+    margin-right: 1;
+    background: #191c22;
+    color: $text-secondary;
+}
+
+.storage-tab-btn.active {
+    background: #232730;
+    color: $accent;
+    text-style: bold;
+}
+
+.storage-tab-btn:focus {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+#storage-content {
+    height: 1fr;
+    width: 100%;
+    padding: 0 1;
+}
+
+.storage-pane {
+    height: 1fr;
+    width: 100%;
+    background: $bg-panel;
+    border: solid $border-subtle;
+    padding: 0 1;
+    layout: vertical;
+}
+
+.storage-section-title {
+    height: 1;
+    width: 100%;
+    color: $accent;
+    text-style: bold;
+}
+
+.storage-status-line {
+    height: 1;
+    width: 100%;
+    color: $text-primary;
+    background: $bg-elevated;
+    padding: 0 1;
+}
+
+.storage-info-box {
+    height: 1;
+    width: 100%;
+    color: $text-secondary;
+    padding: 0 1;
+}
+
+.storage-action-bar {
+    height: 1;
+    width: 100%;
+    layout: horizontal;
+    align: left middle;
+    margin: 0;
+}
+
+.noir-compact-bar {
+    height: 1;
+    width: 100%;
+    layout: horizontal;
+    align: left middle;
+    background: #13161b;
+    padding: 0 1;
+}
+
+.noir-summary-chip {
+    height: 1;
+    min-height: 1;
+    min-width: 10;
+    border: none;
+    padding: 0;
+    margin-right: 1;
+    background: #1c2028;
+    color: $accent;
+}
+
+.noir-summary-chip:focus {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+.noir-summary-cats {
+    height: 1;
+    width: 1fr;
+    color: $text-secondary;
+}
+
+#scan-path-input, #pkg-search-input {
+    height: 1;
+    width: 1fr;
+    background: $bg-base;
+    color: $text-primary;
+    border: none;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+#scan-path-input:focus, #pkg-search-input:focus {
+    background: #181c24;
+    color: #ffffff;
+}
+
+#analysis-split {
+    height: 1fr;
+    width: 100%;
+    layout: horizontal;
+}
+
+#analysis-left {
+    width: 36;
+    height: 100%;
+    margin-right: 1;
+    layout: vertical;
+}
+
+#analysis-right {
+    width: 1fr;
+    height: 100%;
+    layout: vertical;
+}
+
+#analysis-items-table {
+    height: 1fr;
+    min-height: 4;
+}
+
+#browser-table {
+    height: 1fr;
+    min-height: 4;
+}
+
+#analysis-treemap {
+    height: 9;
+    min-height: 4;
+    width: 100%;
+    background: #0d0f13;
+    border-top: solid $border-subtle;
+    margin-top: 0;
+}
+
+#analysis-treemap:focus {
+    border-top: solid $accent;
+}
+
+#analysis-treemap.treemap-full {
+    height: 1fr;
+}
+
+.hidden {
+    display: none;
+}
+
+.storage-inspector {
+    height: auto;
+    width: 100%;
+    background: #13161b;
+    border-top: solid $accent;
+    padding: 0 1;
+    layout: vertical;
+}
+
+.inspector-meta {
+    height: auto;
+    width: 100%;
+    color: $text-primary;
+}
+
+.inspector-actions {
+    height: 1;
+    width: 100%;
+    layout: horizontal;
+    align: left middle;
+    margin-top: 0;
+}
+
+.noir-act-btn {
+    height: 1;
+    min-height: 1;
+    min-width: 6;
+    border: none;
+    padding: 0;
+    margin-right: 1;
+    background: #20242c;
+    color: $text-primary;
+}
+
+.noir-act-btn:focus {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}
+
+.noir-act-btn-accent {
+    height: 1;
+    min-height: 1;
+    min-width: 6;
+    border: none;
+    padding: 0;
+    margin-right: 1;
+    background: #2b2412;
+    color: $accent;
+    text-style: bold;
+}
+
+.noir-act-btn-accent:focus {
+    background: $accent;
+    color: $accent-dark;
+}
+
+.noir-act-btn-danger {
+    height: 1;
+    min-height: 1;
+    min-width: 6;
+    border: none;
+    padding: 0;
+    margin-right: 1;
+    background: #2e1616;
+    color: $danger;
+    text-style: bold;
+}
+
+.noir-act-btn-danger:focus {
+    background: $danger;
+    color: $bg-base;
+}
+
+#storage-toast {
+    dock: bottom;
+    height: 1;
+    width: 100%;
+    background: #181a1f;
+    color: $accent;
+    padding: 0 1;
+    display: none;
+}
+
+#storage-toast.visible {
+    display: block;
+}
+
+#storage-toast.error {
+    color: $danger;
+}
+
+#storage-toast.ok {
+    color: $ok;
+}
+
+#storage-footer {
+    dock: bottom;
+    height: 1;
+    width: 100%;
+    background: $bg-base;
+    color: $text-secondary;
+    padding: 0 1;
+}
+
+#dep-consent-check {
+    background: $bg-base;
+    color: $text-primary;
+    border: solid $danger;
+    margin-bottom: 1;
+}
+
+/* Modal Dialogs — Clean Noir */
+ModalScreen {
+    align: center middle;
+    background: rgba(5, 6, 8, 0.78);
+}
+
+.modal-box {
+    background: $bg-panel;
+    border: solid $accent;
+    padding: 1 2;
+    width: 72;
+    max-width: 92%;
+    height: auto;
+    max-height: 85%;
+}
+
+.modal-box-wide {
+    background: $bg-panel;
+    border: solid $accent;
+    padding: 1 2;
+    width: 96;
+    max-width: 95%;
+    height: 82%;
+}
+
+.modal-title {
+    color: $accent;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.modal-subtitle {
+    color: $text-secondary;
+    margin-bottom: 1;
+}
+
+.modal-warning {
+    color: $danger;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.modal-body {
+    color: $text-primary;
+    margin-bottom: 1;
+}
+
+.modal-scroll {
+    height: 1fr;
+    background: $bg-base;
+    border: solid $border-subtle;
+    padding: 0 1;
+    margin-bottom: 1;
+    scrollbar-size: 1 1;
+}
+
+.modal-buttons {
+    height: 3;
+    width: 100%;
+    align: right middle;
+    layout: horizontal;
+}
+
+.modal-btn {
+    margin-left: 1;
+    min-width: 14;
+    background: $bg-elevated;
+    color: $text-primary;
+    border: solid $border-subtle;
+}
+
+.modal-btn:focus {
+    background: $accent;
+    color: $accent-dark;
+    border: solid $accent;
+    text-style: bold;
+}
+
+.modal-btn-danger {
+    margin-left: 1;
+    min-width: 14;
+    background: #2c1616;
+    color: $danger;
+    border: solid $danger;
+}
+
+.modal-btn-danger:focus {
+    background: $danger;
+    color: $bg-base;
+    border: solid $danger;
+    text-style: bold;
+}
+
+.modal-input {
+    background: $bg-base;
+    color: $text-primary;
+    border: solid $border-subtle;
+    margin-bottom: 1;
+}
+
+.modal-input:focus {
+    border: solid $accent;
+}
+
+.modal-option-list {
+    background: $bg-base;
+    border: solid $border-subtle;
+    height: auto;
+    max-height: 14;
+    margin-bottom: 1;
+}
+
+.modal-option-list > ListItem {
+    background: $bg-base;
+    color: $text-primary;
+    padding: 0 1;
+    height: 1;
+}
+
+.modal-option-list > ListItem.action-disabled {
+    color: $text-dim;
+}
+
+.modal-option-list > ListItem.--highlight {
+    background: $accent;
+    color: $accent-dark;
+    text-style: bold;
+}

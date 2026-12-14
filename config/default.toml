@@ -1,0 +1,36 @@
+[general]
+# Refresh interval in seconds (default: 1.0)
+refresh_interval = 1.0
+# Number of history samples kept for CPU/GPU sparklines
+history_length = 60
+# Service refresh interval in seconds (systemd queries are lighter at 5s)
+service_refresh_interval = 5.0
+# Optional emulator window maximize hint (disabled by default to keep terminal calm)
+maximize_hint = false
+
+[process]
+# Default sort column: cpu, ram, gpu, pid, name, runtime
+default_sort = "cpu"
+# Descending sort order
+sort_descending = true
+# Show kernel threads by default
+show_kernel_threads = false
+# Maximum number of processes rendered in the table (0 = all)
+max_rows = 0
+
+[services]
+# Scope: "system" or "user"
+default_scope = "system"
+# Privilege elevation command for system service actions: "auto", "pkexec", "sudo", "none"
+elevation = "auto"
+
+[thresholds]
+# Yellow warning / red critical thresholds (%)
+cpu_warn = 70.0
+cpu_crit = 90.0
+ram_warn = 75.0
+ram_crit = 90.0
+gpu_warn = 75.0
+gpu_crit = 90.0
+temp_warn = 75.0
+temp_crit = 88.0
