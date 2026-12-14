@@ -170,20 +170,34 @@ def is_safe_cleanup_target(
     if norm in protected_home_containers:
         return False, f"Übergeordneter Benutzerordner '{norm}' ist geschützt."
 
-    # Block protected OS directories unconditionally (except rotated /var/log archives or /tmp)
-    for sys_dir in PROTECTED_SYSTEM_DIRS:
-        if sys_dir == "/var":
-            if norm.startswith("/var/") and not norm.startswith(("/var/tmp/", "/var/log/")):
-                return False, f"Systemverzeichnis '{norm}' ist geschützt."
-        elif norm == sys_dir or norm.startswith(sys_dir + "/"):
-            return False, f"Systemverzeichnis '{norm}' ist absolut geschützt."
-
     p = Path(norm)
+    probe = os.path.dirname(norm) or "/"
+    while probe and probe not in {"/", "/tmp", "/var/tmp", "/home"}:
+        if os.path.islink(probe):
+            return False, f"Symlink im Elternpfad '{probe}' ist für Bereinigungen gesperrt."
+        nxt = os.path.dirname(probe)
+        if nxt == probe:
+            break
+        probe = nxt
+
     try:
         st = os.lstat(p)
         resolved_parent = p.parent.resolve(strict=True)
     except OSError as exc:
         return False, f"Ziel existiert nicht oder ist unzugänglich: {exc}"
+
+    resolved_view = str(resolved_parent / p.name)
+    for candidate_path in (norm, resolved_view):
+        if Path(candidate_path) == home or candidate_path in {"/", "/home", "/tmp", "/var/tmp", "/var/log"}:
+            return False, f"Basisverzeichnis '{candidate_path}' darf nicht pauschal gelöscht werden."
+        if candidate_path in protected_home_containers:
+            return False, f"Übergeordneter Benutzerordner '{candidate_path}' ist geschützt."
+        for sys_dir in PROTECTED_SYSTEM_DIRS:
+            if sys_dir == "/var":
+                if candidate_path.startswith("/var/") and not candidate_path.startswith(("/var/tmp/", "/var/log/")):
+                    return False, f"Systemverzeichnis '{candidate_path}' ist geschützt."
+            elif candidate_path == sys_dir or candidate_path.startswith(sys_dir + "/"):
+                return False, f"Systemverzeichnis '{candidate_path}' ist absolut geschützt."
 
     # Verify target parent resides within an explicit allowed cleanup root
     roots = tuple(r.resolve() for r in (allowed_roots if allowed_roots is not None else _default_allowed_cleanup_roots(home)))

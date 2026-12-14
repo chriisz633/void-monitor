@@ -16,9 +16,11 @@ from textual.widgets import Button, Checkbox, DataTable, Input
 from void_monitor.storage.analyzer import (
     StorageAnalyzer,
     categorize_file,
+    classify_scan_os_error,
     compute_allocated_bytes,
     is_protected_system_path,
     is_virtual_fs_path,
+    load_pseudo_mountpoints,
     sort_dir_entries,
     sort_file_entries,
 )
@@ -36,7 +38,13 @@ from void_monitor.storage.file_actions import (
     open_file_external,
     reveal_in_file_manager,
 )
-from void_monitor.storage.models import CleanupCandidate, InstalledPackage, STORAGE_CATEGORIES
+from void_monitor.storage.models import (
+    CleanupCandidate,
+    InstalledPackage,
+    STORAGE_CATEGORIES,
+    ScanIssue,
+    ScanProgress,
+)
 from void_monitor.storage.packages import (
     SoftwareManager,
     parse_apt_dry_run_removals,
@@ -55,6 +63,7 @@ from void_monitor.ui.storage_screen import (
     CleanupConfirmModal,
     FileDeleteConfirmModal,
     PackageUninstallModal,
+    ScanIssuesModal,
     StorageDetailInspector,
     StorageManagerScreen,
 )
@@ -880,3 +889,261 @@ async def test_storage_manager_responsive_terminal_sizes(tmp_path: Path) -> None
             await pilot.press("escape")
             await pilot.pause()
             assert not isinstance(app.screen, StorageManagerScreen)
+
+
+
+def test_scanner_issue_classification_pseudo_fs_and_memory_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify separated permission/vanished/real error counters, memory cap, and pseudo-FS mounts."""
+    import errno
+
+    k1, t1, c1, n1, _ = classify_scan_os_error(PermissionError(errno.EACCES, "Permission denied"))
+    assert (k1, t1, c1, n1) == ("permission", "PermissionError", errno.EACCES, "EACCES")
+
+    k2, t2, c2, n2, _ = classify_scan_os_error(FileNotFoundError(errno.ENOENT, "No such file"))
+    assert (k2, t2, c2, n2) == ("vanished", "FileNotFoundError", errno.ENOENT, "ENOENT")
+
+    k3, t3, c3, n3, _ = classify_scan_os_error(OSError(errno.EIO, "Input/output error"))
+    assert (k3, t3, c3, n3) == ("error", "OSError", errno.EIO, "EIO")
+
+    # Synthetic /proc/mounts check (including octal space escape and ensuring /tmp tmpfs is NOT excluded)
+    fake_mounts = tmp_path / "fake_mounts"
+    fake_mounts.write_text(
+        "proc /proc proc rw 0 0\n"
+        "debugfs /custom/debug\\040mount debugfs rw 0 0\n"
+        "fuse.gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0\n"
+        "/dev/nvme0n1p2 / ext4 rw 0 0\n"
+        "tmpfs /tmp tmpfs rw 0 0\n",
+        encoding="utf-8",
+    )
+    pseudo = load_pseudo_mountpoints(str(fake_mounts))
+    assert is_virtual_fs_path("/proc/1", pseudo)
+    assert is_virtual_fs_path("/custom/debug mount/trace", pseudo)
+    assert not is_virtual_fs_path(str(tmp_path), pseudo)
+
+    # Clean scan has is_size_incomplete == False
+    scan_dir = tmp_path / "clean_scan"
+    _write_sized(scan_dir / "ok.bin", 4096)
+    clean_res = StorageAnalyzer().scan_sync(scan_dir)
+    assert clean_res.is_size_incomplete is False
+    assert clean_res.permission_errors == 0 and clean_res.vanished_count == 0 and clean_res.other_errors == 0
+
+    # Mixed failures scan with max_stored_issues=3 cap
+    mixed_dir = tmp_path / "mixed_scan"
+    _write_sized(mixed_dir / "good.txt", 2048)
+    for sub in ("perm1", "perm2", "van1", "van2", "ioerr1"):
+        (mixed_dir / sub).mkdir(parents=True)
+
+    real_scandir = os.scandir
+
+    def fake_scandir(p):
+        ps = str(p)
+        if ps.endswith(("perm1", "perm2")):
+            raise PermissionError(errno.EACCES, "Permission denied", ps)
+        if ps.endswith(("van1", "van2")):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", ps)
+        if ps.endswith("ioerr1"):
+            raise OSError(errno.EIO, "Input/output error", ps)
+        return real_scandir(p)
+
+    monkeypatch.setattr("void_monitor.storage.analyzer.os.scandir", fake_scandir)
+    mixed_res = StorageAnalyzer().scan_sync(mixed_dir, max_stored_issues=3)
+    assert mixed_res.scanned_files == 1
+    assert mixed_res.permission_errors == 2
+    assert mixed_res.vanished_count == 2
+    assert mixed_res.other_errors == 1
+    assert mixed_res.is_size_incomplete is True
+    assert len(mixed_res.issues) == 3
+    assert mixed_res.issues_truncated == 2
+    assert sum(mixed_res.issue_groups.values()) == 5
+
+
+def test_parent_symlink_bypass_and_symlink_only_delete_guards(tmp_path: Path) -> None:
+    """Ensure /timeshift, /srv, /efi, /cdrom, ~/.ssh/*, and parent-symlink escapes are hard-blocked."""
+    fake_home = tmp_path / "home"
+    dl_dir = fake_home / "Downloads"
+    ssh_key = _write_sized(fake_home / ".ssh" / "id_ed25519", 512)
+    outside_dir = tmp_path / "outside_safe"
+    outside_file = _write_sized(outside_dir / "precious.txt", 1024)
+    dl_dir.mkdir(parents=True, exist_ok=True)
+
+    # New system directories blocked unconditionally
+    for sys_p in ("/timeshift", "/timeshift/snapshots/s1", "/srv/data", "/efi/EFI", "/cdrom"):
+        ok1, _ = is_safe_user_delete_target(sys_p, home_dir=fake_home)
+        ok2, _ = is_safe_cleanup_target(sys_p, home_dir=fake_home)
+        assert not ok1 and not ok2, f"Protected path allowed: {sys_p}"
+
+    # ~/.ssh key contents blocked even though owned by current user
+    ok_ssh, _ = is_safe_user_delete_target(ssh_key, home_dir=fake_home)
+    assert not ok_ssh
+
+    # Parent-directory symlink bypass attempts MUST be blocked
+    link_to_etc = dl_dir / "parent_to_etc"
+    os.symlink("/etc", link_to_etc)
+    ok_etc_via_sym, _ = is_safe_user_delete_target(link_to_etc / "passwd", home_dir=fake_home)
+    assert not ok_etc_via_sym
+
+    link_to_outside = dl_dir / "parent_to_outside"
+    os.symlink(outside_dir, link_to_outside)
+    bypass_victim = link_to_outside / "precious.txt"
+    ok_out_via_sym, reason = is_safe_user_delete_target(bypass_victim, home_dir=fake_home)
+    assert not ok_out_via_sym and "Symlink" in reason
+    del_res, _, _, _ = delete_user_path(bypass_victim, home_dir=fake_home)
+    assert not del_res.ok
+    assert outside_file.exists(), "Target reached via symlinked parent directory was deleted!"
+
+    # Deleting a symlink itself removes ONLY the link and leaves the target intact
+    ok_leaf_link, _ = is_safe_user_delete_target(link_to_outside, home_dir=fake_home)
+    assert ok_leaf_link
+    res_link, _, _, was_dir = delete_user_path(link_to_outside, home_dir=fake_home)
+    assert res_link.ok and not was_dir
+    assert "Symbolischer Link" in res_link.message
+    assert not os.path.lexists(link_to_outside)
+    assert outside_dir.exists() and outside_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_ui_live_progress_anteil_column_enter_cancel_and_issues_viewer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify unclipped 'Anteil' header, live left progress, cancel after Enter, and grouped issues modal."""
+    _write_sized(tmp_path / "sample.dat", 16384)
+
+    scan_entered = threading.Event()
+    release_gate = threading.Event()
+    real_scan = StorageAnalyzer.scan_sync
+
+    def controlled_scan(
+        self_an,
+        root_path,
+        cancel_event=None,
+        progress_cb=None,
+        cross_mounts=False,
+        top_limit=150,
+        progress_interval=0.12,
+    ):
+        if progress_cb is not None:
+            progress_cb(
+                ScanProgress(
+                    current_path=str(root_path),
+                    scanned_files=42,
+                    scanned_dirs=7,
+                    logical_bytes=65536,
+                    allocated_bytes=65536,
+                    permission_errors=3,
+                    skipped_symlinks=1,
+                    skipped_mounts=2,
+                    elapsed_seconds=0.4,
+                    vanished_count=1,
+                    other_errors=0,
+                )
+            )
+        scan_entered.set()
+        # Wait until either cancelled or released
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if (cancel_event is not None and cancel_event.is_set()) or release_gate.is_set():
+                break
+            time.sleep(0.02)
+        return real_scan(self_an, root_path, cancel_event, progress_cb, cross_mounts, top_limit, progress_interval)
+
+    app = VoidMonitorApp()
+    async with app.run_test(size=(80, 22)) as pilot:
+        await asyncio.sleep(0.2)
+        await pilot.press("s")
+        await pilot.pause()
+        await pilot.press("2")
+        await pilot.pause()
+        sm = app.screen
+        assert isinstance(sm, StorageManagerScreen)
+
+        # 1. 'Anteil' column header must NEVER be truncated to 'An', even at 80x22
+        cat_tbl = sm.query_one("#analysis-cat-table", DataTable)
+        hdr_text = cat_tbl.render_line(0).text
+        assert "Anteil" in hdr_text, f"Anteil truncated at 80x22: {hdr_text!r}"
+
+        # 2. Start scan via Enter inside #scan-path-input -> verify live progress on left AND cancel via 'x'
+        monkeypatch.setattr(StorageAnalyzer, "scan_sync", controlled_scan)
+        inp = sm.query_one("#scan-path-input", Input)
+        inp.value = str(tmp_path)
+        inp.focus()
+        await pilot.pause()
+        await pilot.press("enter")
+
+        for _ in range(30):
+            if scan_entered.is_set():
+                break
+            await asyncio.sleep(0.03)
+        await pilot.pause()
+        assert sm._scan_running is True
+
+        left_lines = "\n".join(cat_tbl.render_line(y).text for y in range(min(6, cat_tbl.size.height)))
+        assert "Noch kein Scan" not in left_lines
+        assert "Scan" in left_lines
+
+        # Focus must have moved off Input so pressing 'x' cancels immediately!
+        assert sm.focused is not inp
+        await pilot.press("x")
+        await asyncio.sleep(0.15)
+        await pilot.pause()
+        assert sm._scan_cancel_event.is_set()
+        assert sm._scan_result is not None and sm._scan_result.cancelled is True
+
+        # 3. Start second scan and cancel via #btn-scan-cancel button
+        scan_entered.clear()
+        sm.start_scan(str(tmp_path))
+        for _ in range(30):
+            if scan_entered.is_set():
+                break
+            await asyncio.sleep(0.03)
+        await pilot.pause()
+        await pilot.click("#btn-scan-cancel")
+        await asyncio.sleep(0.15)
+        await pilot.pause()
+        assert sm._scan_result is not None and sm._scan_result.cancelled is True
+
+        # 4. Incomplete size indicator & grouped ScanIssuesModal viewer ('e')
+        sm._scan_result.permission_errors = 12
+        sm._scan_result.vanished_count = 2
+        sm._scan_result.other_errors = 0
+        sm._scan_result.is_size_incomplete = True
+        sm._scan_result.issue_groups = {"permission:/timeshift/snapshots": 10, "permission:/var/lib": 2, "vanished:/tmp": 2}
+        sm._scan_result.issues = [
+            ScanIssue("/timeshift/snapshots/s1", "permission", "PermissionError", 13, "EACCES", "Permission denied")
+        ]
+        sm._refresh_analysis_summary_header()
+        sm._populate_analysis_tables()
+        await pilot.pause()
+
+        status_line = str(sm.query_one("#scan-status-line").render())
+        assert "unvollständig" in status_line and "≥" in status_line
+        assert "Keine Berecht.: 12" in status_line and "Fehler: 0" in status_line
+
+        await pilot.press("e")
+        await pilot.pause()
+        assert isinstance(app.screen, ScanIssuesModal)
+        issues_body = str(app.screen.query_one("#scan-issues-body").render())
+        assert "/timeshift/snapshots" in issues_body and "PermissionError:EACCES" in issues_body
+        await pilot.press("escape")
+        await pilot.pause()
+
+        # 5. Symlink delete dialog explicitly tells user only the symlink is removed
+        app.push_screen(
+            FileDeleteConfirmModal(
+                name="my_link",
+                path=str(tmp_path / "my_link"),
+                is_dir=False,
+                allocated_bytes=0,
+                logical_bytes=0,
+                file_type="Symlink",
+                is_symlink=True,
+            )
+        )
+        await pilot.pause()
+        assert isinstance(app.screen, FileDeleteConfirmModal)
+        sym_title = str(app.screen.query_one(".modal-title").render())
+        sym_warn = str(app.screen.query(".modal-warning").first().render())
+        assert "SYMBOLISCHEN LINK" in sym_title and "NICHT gelöscht" in sym_warn
+        await pilot.press("escape")
+        await pilot.pause()

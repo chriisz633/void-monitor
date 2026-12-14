@@ -13,7 +13,17 @@ from void_monitor.models import ActionResult
 from void_monitor.storage.analyzer import PROTECTED_SYSTEM_DIRS, compute_allocated_bytes
 from void_monitor.storage.models import ScanResult
 
-_EXTRA_SYSTEM_DIRS: tuple[str, ...] = ("/lib32", "/libx32", "/lost+found", "/mnt", "/media")
+_EXTRA_SYSTEM_DIRS: tuple[str, ...] = (
+    "/lib32",
+    "/libx32",
+    "/lost+found",
+    "/mnt",
+    "/media",
+    "/srv",
+    "/efi",
+    "/cdrom",
+    "/timeshift",
+)
 
 _PROTECTED_HOME_SUBDIRS: tuple[str, ...] = (
     ".ssh",
@@ -29,6 +39,9 @@ _PROTECTED_HOME_SUBDIRS: tuple[str, ...] = (
     "Pictures",
     "Videos",
 )
+
+# Directories inside $HOME whose contents must also never be deleted via Storage Manager
+_PROTECTED_HOME_TREES: tuple[str, ...] = (".ssh", ".gnupg")
 
 
 def _void_project_root() -> str:
@@ -58,23 +71,42 @@ def is_safe_user_delete_target(
         return (False, "Nur absolute Pfade werden zur Löschung akzeptiert.")
 
     norm = os.path.abspath(raw)
-    if norm in {"/", "/home", "/tmp", "/var/tmp"}:
-        return (False, f"Wurzel-/Basisverzeichnis '{norm}' ist geschützt und darf nicht gelöscht werden.")
-
     try:
         st = os.lstat(norm)
     except OSError as exc:
         return (False, f"Element nicht mehr vorhanden oder nicht lesbar: {exc}")
 
     parent = os.path.dirname(norm) or "/"
+
+    # Reject any symlinked ancestor directory so symlinked parents cannot redirect deletions
+    probe = parent
+    while probe and probe not in {"/", "/tmp", "/var/tmp", "/home"}:
+        if os.path.islink(probe):
+            return (
+                False,
+                f"Symlink im Elternpfad '{probe}' erkannt — Löschen über verknüpfte Elternordner ist gesperrt.",
+            )
+        next_probe = os.path.dirname(probe)
+        if next_probe == probe:
+            break
+        probe = next_probe
+
     try:
         real_parent = os.path.realpath(parent)
     except OSError as exc:
         return (False, f"Übergeordneter Ordner nicht auflösbar: {exc}")
 
-    real_norm_view = os.path.join(real_parent, os.path.basename(norm))
+    leaf_name = os.path.basename(norm)
+    real_norm_view = f"/{leaf_name}" if real_parent == "/" else os.path.join(real_parent, leaf_name)
 
-    # Block OS & system directories unless specifically nested inside /var/tmp/
+    for candidate_path in (norm, real_norm_view):
+        if candidate_path in {"/", "/home", "/tmp", "/var/tmp"}:
+            return (
+                False,
+                f"Wurzel-/Basisverzeichnis '{candidate_path}' ist geschützt und darf nicht gelöscht werden.",
+            )
+
+    # Block OS & system directories (evaluated on both raw normalized path and resolved-parent path)
     all_sys_dirs = PROTECTED_SYSTEM_DIRS + _EXTRA_SYSTEM_DIRS
     for candidate_path in (norm, real_norm_view):
         if _is_under_tmp(candidate_path):
@@ -83,7 +115,7 @@ def is_safe_user_delete_target(
             if candidate_path == sys_dir or candidate_path.startswith(sys_dir + "/"):
                 return (
                     False,
-                    f"Systempfad '{norm}' liegt unter dem geschützten Systembereich '{sys_dir}' und bleibt gesperrt.",
+                    f"Systempfad '{candidate_path}' liegt unter dem geschützten Systembereich '{sys_dir}' und bleibt gesperrt.",
                 )
 
     # Block VOID's own application/repo root
@@ -93,14 +125,22 @@ def is_safe_user_delete_target(
             if candidate_path == app_root or candidate_path.startswith(app_root + "/"):
                 return (False, "Das aktive VOID-Programmverzeichnis ist vor Selbstlöschung geschützt.")
 
-    # Block Home root and top-level standard/hidden base folders themselves (children inside them are allowed)
+    # Block Home root, top-level standard folders themselves, and sensitive key trees (~/.ssh, ~/.gnupg)
     home = os.path.realpath(str(home_dir or Path.home()))
     protected_home_roots = {home} | {f"{home}/{sub}" for sub in _PROTECTED_HOME_SUBDIRS}
     if norm in protected_home_roots or real_norm_view in protected_home_roots:
         return (
             False,
-            f"Geschütztes Basisverzeichnis '{norm}' darf nicht komplett gelöscht werden (nur einzelne Elemente darin).",
+            f"Geschütztes Basisverzeichnis '{real_norm_view}' darf nicht komplett gelöscht werden (nur einzelne Elemente darin).",
         )
+    for secret_sub in _PROTECTED_HOME_TREES:
+        secret_tree = f"{home}/{secret_sub}"
+        for candidate_path in (norm, real_norm_view):
+            if candidate_path == secret_tree or candidate_path.startswith(secret_tree + "/"):
+                return (
+                    False,
+                    f"Sicherheitsverzeichnis '{secret_tree}' (Schlüssel/Zertifikate) ist vollständig gesperrt.",
+                )
 
     # Ownership & write permission checks when running non-root
     euid = os.geteuid()
@@ -134,12 +174,18 @@ def delete_user_path(
     except OSError as exc:
         return (ActionResult(ok=False, message=f"Element nicht gefunden: {exc}"), 0, 0, False)
 
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        logical, allocated = compute_allocated_bytes(st)
+    is_link = stat.S_ISLNK(st.st_mode)
+    if is_link or not stat.S_ISDIR(st.st_mode):
+        logical, allocated = (0, 0) if is_link else compute_allocated_bytes(st)
         try:
             os.unlink(norm)
+            msg = (
+                f"Symbolischer Link '{os.path.basename(norm)}' entfernt (Ziel blieb unberührt)."
+                if is_link
+                else f"Datei '{os.path.basename(norm)}' dauerhaft gelöscht."
+            )
             return (
-                ActionResult(ok=True, message=f"Datei '{os.path.basename(norm)}' dauerhaft gelöscht."),
+                ActionResult(ok=True, message=msg),
                 logical,
                 allocated,
                 False,
