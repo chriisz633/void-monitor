@@ -561,7 +561,7 @@ FooterBar {
     width: 100%;
     background: #13161b;
     border-top: solid $accent;
-    padding: 0 1;
+    padding: 0;
     layout: vertical;
 }
 
